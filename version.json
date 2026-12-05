@@ -1,5 +1,5 @@
 {
-  "version": "1.0.26-SETTINGS-CONFIRMED-VERIFIED-DIRECTION-DIAG-SWITCH-VENT-SETTLE-COMBINED-VERIFIED",
+  "version": "1.0.27-WEB-STOP-MOTION-STATUS",
   "file": "main.py",
-  "notes": "SETTINGS-CONFIRMED-VERIFIED-DIRECTION-DIAG-SWITCH-VENT-SETTLE-COMBINED-VERIFIED"
+  "notes": "Web/wall STOP during Pico-run motion (LIDAR-confirmed), motion status messages for the web page"
 }
