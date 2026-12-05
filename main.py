@@ -31,7 +31,7 @@ def feed_watchdog():
 # ----------------------------
 # Firmware version / UART updater
 # ----------------------------
-FW_VERSION = "1.0.27-WEB-STOP-MOTION-STATUS"
+FW_VERSION = "1.0.28-PI-PWR-BUTTON-GUARD"
 UPDATE_MODE = False
 _update_expected_size = 0
 _update_expected_checksum = ""
@@ -345,6 +345,11 @@ hb_miss_count = 0
 PI_BOOT_GRACE_MS = 180000       # ignore watchdog checks for 3 minutes after power on
 PI_RESET_COOLDOWN_MS = 300000   # don't reset again within 5 minutes
 PI_POWER_OFF_MS = 2500          # cut power for 2.5s
+# OPEN/CLOSE/VENT/LIGHT share their lines with the Pi Zero through diodes
+# (V12 board D1-D4). While the Pi is unpowered those lines can sag, so they
+# are ignored from power-off until this long after power is restored.
+# STOP is not shared with the Pi and is never blocked.
+PI_PWR_BUTTON_GUARD_MS = 3000
 
 _last_hb_ms = utime.ticks_ms()
 _last_net_ms = utime.ticks_ms()
@@ -1744,6 +1749,8 @@ _close_low_since_ms = 0
 _vent_low_since_ms = 0
 _light_low_since_ms = 0
 _stop_low_since_ms = 0
+_pi_pwr_guard_active = False
+_pi_pwr_guard_until_ms = 0
 _button_last_accept_ms = {
     "open": 0,
     "close": 0,
@@ -1762,6 +1769,8 @@ def _irq_open(pin):
     else:
         started = _open_low_since_ms
         _open_low_since_ms = 0
+        if _pi_pwr_guard_active:
+            return
         if started and utime.ticks_diff(now, started) >= INPUT_MIN_LOW_MS:
             _irq_pending_mask |= BUTTON_OPEN_MASK
 
@@ -1775,6 +1784,8 @@ def _irq_close(pin):
     else:
         started = _close_low_since_ms
         _close_low_since_ms = 0
+        if _pi_pwr_guard_active:
+            return
         if started and utime.ticks_diff(now, started) >= INPUT_MIN_LOW_MS:
             _irq_pending_mask |= BUTTON_CLOSE_MASK
 
@@ -1788,6 +1799,8 @@ def _irq_vent(pin):
     else:
         started = _vent_low_since_ms
         _vent_low_since_ms = 0
+        if _pi_pwr_guard_active:
+            return
         if started and utime.ticks_diff(now, started) >= INPUT_MIN_LOW_MS:
             _irq_pending_mask |= BUTTON_VENT_MASK
 
@@ -1801,6 +1814,8 @@ def _irq_light(pin):
     else:
         started = _light_low_since_ms
         _light_low_since_ms = 0
+        if _pi_pwr_guard_active:
+            return
         if started and utime.ticks_diff(now, started) >= INPUT_MIN_LOW_MS:
             _irq_pending_mask |= BUTTON_LIGHT_MASK
 
@@ -1826,6 +1841,36 @@ def _button_ready(name, now):
     return True
 
 
+PI_SHARED_BUTTON_MASKS = (
+    BUTTON_OPEN_MASK | BUTTON_CLOSE_MASK | BUTTON_VENT_MASK | BUTTON_LIGHT_MASK
+)
+
+
+def start_pi_pwr_button_guard():
+    """Ignore Pi-shared button lines until end_pi_pwr_button_guard()."""
+    global _pi_pwr_guard_active, _pi_pwr_guard_until_ms
+    # Long placeholder; power_cycle_pi() sets the real end after power-on.
+    _pi_pwr_guard_until_ms = utime.ticks_add(
+        utime.ticks_ms(), PI_POWER_OFF_MS + PI_PWR_BUTTON_GUARD_MS + 1000
+    )
+    _pi_pwr_guard_active = True
+
+
+def end_pi_pwr_button_guard():
+    """Re-enable shared buttons, discarding LOW periods seen while guarded."""
+    global _pi_pwr_guard_active, _irq_pending_mask
+    global _open_low_since_ms, _close_low_since_ms
+    global _vent_low_since_ms, _light_low_since_ms
+    irq_state = machine.disable_irq()
+    _open_low_since_ms = 0
+    _close_low_since_ms = 0
+    _vent_low_since_ms = 0
+    _light_low_since_ms = 0
+    _irq_pending_mask &= ~PI_SHARED_BUTTON_MASKS
+    _pi_pwr_guard_active = False
+    machine.enable_irq(irq_state)
+
+
 def service_button_events():
     """Consume captured edges safely outside hardware interrupt context."""
     global _irq_pending_mask
@@ -1835,10 +1880,15 @@ def service_button_events():
     _irq_pending_mask = 0
     machine.enable_irq(irq_state)
 
+    now = utime.ticks_ms()
+    if _pi_pwr_guard_active:
+        mask &= ~PI_SHARED_BUTTON_MASKS
+        if utime.ticks_diff(now, _pi_pwr_guard_until_ms) >= 0:
+            end_pi_pwr_button_guard()
+
     if not mask:
         return
 
-    now = utime.ticks_ms()
     if utime.ticks_diff(now, _boot_ms) < BOOT_IGNORE_MS:
         return
 
@@ -1877,10 +1927,14 @@ stop_input.irq(trigger=qualified_edges, handler=_irq_stop)
 # ----------------------------
 def power_cycle_pi(reason="no_hb"):
     global _last_pi_reset_ms, _last_pi_power_on_ms, _last_hb_ms, _last_net_ms
+    global _pi_pwr_guard_until_ms
 
     dbg("PI RESET: " + reason)
 
     _last_pi_reset_ms = utime.ticks_ms()
+
+    # Ignore OPEN/CLOSE/VENT/LIGHT while the Pi rail is off and settling.
+    start_pi_pwr_button_guard()
 
     # OFF
     pi_pwr.value(0)
@@ -1889,6 +1943,7 @@ def power_cycle_pi(reason="no_hb"):
     # ON
     pi_pwr.value(1)
     _last_pi_power_on_ms = utime.ticks_ms()
+    _pi_pwr_guard_until_ms = utime.ticks_add(_last_pi_power_on_ms, PI_PWR_BUTTON_GUARD_MS)
 
     # reset timers so we don't immediately reset again
     _last_hb_ms = utime.ticks_ms()
