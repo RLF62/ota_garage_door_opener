@@ -1,5 +1,5 @@
 {
-  "version": "1.0.27-WEB-STOP-MOTION-STATUS",
+  "version": "1.0.28-PI-PWR-BUTTON-GUARD",
   "file": "main.py",
-  "notes": "Web/wall STOP during Pico-run motion (LIDAR-confirmed), motion status messages for the web page"
+  "notes": "-PI-PWR-BUTTON-GUARD"
 }
